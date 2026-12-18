@@ -1,13 +1,736 @@
-<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no"><title>Sonar Command</title><style>
-*{box-sizing:border-box}body{margin:0;background:#071519;color:#b9f9d8;font:16px system-ui}header{padding:16px;background:#0d292c;border-bottom:2px solid #18b87d}h1{margin:0;font-size:23px;letter-spacing:3px}main{max-width:1050px;margin:auto;padding:16px}.panel{background:#0e262b;border:1px solid #286b61;border-radius:9px;padding:15px;margin:12px 0}button,select,input{font:inherit;border-radius:6px;padding:10px;margin:4px;border:1px solid #387e73;background:#173c40;color:#eafff5}button{cursor:pointer}button:disabled{opacity:.35}button.primary{background:#0b7d60}button.danger{background:#893b35}#map{display:grid;grid-template-columns:repeat(15,minmax(0,1fr));max-width:690px;aspect-ratio:1;gap:1px;background:#1b484a;border:2px solid #50bda1}.cell{display:flex;align-items:center;justify-content:center;position:relative;background:#09282f;font-size:10px;color:#679e98;min-width:0}.cell.sectorR{border-right:2px solid #66bba0}.cell.sectorB{border-bottom:2px solid #66bba0}.cell.island{background:#667267}.cell.path{background:#19545d}.cell.current{background:#04a776;color:#001c16;font-weight:bold}.cell.mine{outline:2px solid #e5a14c;outline-offset:-2px}.row{display:flex;flex-wrap:wrap;gap:5px;align-items:center}.stat{padding:8px;border:1px solid #39766a;margin:4px;border-radius:5px}#message{color:#ffd477;min-height:24px}small{color:#8eafa9}#events{max-height:180px;overflow:auto;font-size:13px;white-space:pre-line}label{display:inline-block;margin:5px}input{max-width:180px}</style></head><body><header><h1>SONAR COMMAND</h1><small>Real-time two-room submarine operations | Prototype</small></header><main><section id="join" class="panel"><h2>Join station</h2><label>Room <input id="code" value="ALPHA1"></label><label>Team <select id="team"><option value="blue">Blue</option><option value="yellow">Yellow</option></select></label><label>Station <select id="role"><option value="captain">Captain</option><option value="first">First Mate</option><option value="engineer">Engineer</option></select></label><button class="primary" onclick="join()">JOIN</button></section><section id="game" hidden><div id="status" class="panel"></div><div id="message"></div><div id="station"></div><div class="panel"><b>Shared radio action log (no secret coordinates)</b><div id="events"></div></div></section></main><script src="/socket.io/socket.io.js"></script><script>
-const socket=io();let state=null;const $=id=>document.getElementById(id);function msg(t){$('message').textContent=t;setTimeout(()=>{if($('message').textContent===t)$('message').textContent=''},4500)}
-function join(){socket.emit('join',{code:$('code').value,team:$('team').value,role:$('role').value},r=>{if(r.error)return msg(r.error);$('join').hidden=true;$('game').hidden=false})}
-function act(action,data={}){socket.emit('action',{action,data},r=>{if(r.error)msg(r.error)})}
-function ask(action,title){const v=prompt(title+' (e.g. F7)');if(v!==null)act(action,{coord:v.trim().toUpperCase()})}
-socket.on('state',s=>{state=s;render()});socket.on('disconnect',()=>msg('Disconnected from server'));
-function grid(s){let h='<div id="map">';for(let y=0;y<15;y++)for(let x=0;x<15;x++){const c='ABCDEFGHIJKLMNO'[x]+(y+1),mine=s.me.mines.some(m=>m.coord===c),path=s.me.path.includes(c),cur=s.me.pos&&s.me.pos.x===x&&s.me.pos.y===y;h+=`<div class="cell ${s.islands.includes(c)?'island':''} ${path?'path':''} ${cur?'current':''} ${mine?'mine':''} ${x===4||x===9?'sectorR':''} ${y===4||y===9?'sectorB':''}" title="${c}">${cur?'●':(mine?'◆':(x%5===0||y%5===0?c:''))}</div>`}return h+'</div>'}
-function render(){const s=state,m=s.me; $('status').innerHTML=`<b>${s.team.toUpperCase()} / ${s.role.toUpperCase()}</b> &nbsp; Damage ${m.damage}/4 &nbsp; ${s.ended?'GAME OVER':s.started?'DIVE ACTIVE':'WAITING FOR DIVE'} &nbsp; ${m.pending?'CREW PROCESSING':'READY'}`;let h='';if(s.role==='captain'){h+='<div class="panel"><h2>Navigation / Alpha sectors 1-9</h2><small>Sample obstacles only. Replace with verified Alpha island layout.</small>'+grid(s);if(!m.pos)h+='<p><input id="start" placeholder="Start coordinate (F7)"><button class="primary" onclick="act(\'dive\',{coord:$(\'start\').value})">DIVE</button></p>';else{h+='<p class="row">'+['N','S','E','W'].map(d=>`<button ${!s.started||m.pending||s.ended?'disabled':''} onclick="act('move',{dir:'${d}'})">${{N:'NORTH',S:'SOUTH',E:'EAST',W:'WEST'}[d]}</button>`).join('')+'</p>';h+='<p>Position: '+m.path.at(-1)+' | Path: '+m.path.join(' → ')+'</p>'}h+='</div><div class="panel"><h2>Weapons</h2><div class="row"><button class="danger" onclick="ask(\'torpedo\',\'Fire torpedo at\')">FIRE TORPEDO</button><button onclick="ask(\'mine\',\'Deploy mine at\')">DEPLOY MINE</button></div><p>Charges: '+Object.entries(m.charges).map(([k,v])=>k+' '+v+'/'+m.max[k]).join(' | ')+'</p><p>Deployed mines: '+(m.mines.map(q=>`<button onclick="act('detonate',{coord:'${q.coord}'})">DETONATE ${q.coord}</button>`).join('')||'None')+'</p></div>'}
- if(s.role==='first'){h='<div class="panel"><h2>First Mate | System charging</h2><p>Each Captain movement grants one charge. '+(m.pending&&!m.firstDone?'CHARGE NOW':'Waiting for Captain / already charged')+'</p>'+Object.keys(m.charges).map(k=>`<div class="row stat"><b>${k.toUpperCase()} ${m.charges[k]}/${m.max[k]}</b><button ${!m.pending||m.firstDone||m.charges[k]>=m.max[k]?'disabled':''} onclick="act('charge',{system:'${k}'})">+1 CHARGE</button></div>`).join('')+'</div>'}
- if(s.role==='engineer'){h='<div class="panel"><h2>Engineer | Breakdown station</h2><p>Each movement requires one mark. Prototype: breakdown tracking only; official engineering repair logic is not yet enforced.</p><p>Marks: '+m.engineering.join(', ')+'</p><input id="mark" placeholder="Breakdown label"><button ${!m.pending||m.engDone?'disabled':''} onclick="act('engineer',{mark:$(\'mark\').value})">MARK BREAKDOWN</button></div>'}
- $('station').innerHTML=h;$('events').textContent=s.events.join('\n');}
-</script></body></html>
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sonar Command</title>
+
+<style>
+* {
+    box-sizing: border-box;
+}
+
+body {
+    margin: 0;
+    background: #071519;
+    color: #b9f9d8;
+    font-family: Arial, sans-serif;
+    font-size: 16px;
+}
+
+header {
+    padding: 18px;
+    background: #0d292c;
+    border-bottom: 2px solid #18b87d;
+    text-align: center;
+}
+
+h1 {
+    margin: 0;
+    font-size: 26px;
+    letter-spacing: 3px;
+}
+
+h2 {
+    color: #45e8ac;
+}
+
+main {
+    max-width: 1050px;
+    margin: auto;
+    padding: 16px;
+}
+
+.panel {
+    background: #0e262b;
+    border: 1px solid #286b61;
+    border-radius: 9px;
+    padding: 16px;
+    margin: 12px 0;
+}
+
+button, select, input {
+    font: inherit;
+    border-radius: 6px;
+    padding: 12px;
+    margin: 5px;
+    border: 1px solid #387e73;
+    background: #173c40;
+    color: #eafff5;
+}
+
+button {
+    cursor: pointer;
+}
+
+button:disabled {
+    opacity: 0.35;
+    cursor: not-allowed;
+}
+
+.primary {
+    background: #0b7d60;
+}
+
+.danger {
+    background: #893b35;
+}
+
+#map {
+    display: grid;
+    grid-template-columns: repeat(15, minmax(0, 1fr));
+    max-width: 690px;
+    aspect-ratio: 1;
+    gap: 1px;
+    background: #1b484a;
+    border: 2px solid #50bda1;
+}
+
+.cell {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: #09282f;
+    font-size: 10px;
+    color: #679e98;
+    min-width: 0;
+}
+
+.cell.sectorR {
+    border-right: 2px solid #66bba0;
+}
+
+.cell.sectorB {
+    border-bottom: 2px solid #66bba0;
+}
+
+.cell.island {
+    background: #667267;
+}
+
+.cell.path {
+    background: #19545d;
+}
+
+.cell.current {
+    background: #04a776;
+    color: #001c16;
+    font-weight: bold;
+}
+
+.cell.mine {
+    outline: 2px solid #e5a14c;
+    outline-offset: -2px;
+}
+
+.row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    align-items: center;
+}
+
+.stat {
+    padding: 10px;
+    border: 1px solid #39766a;
+    margin: 5px;
+    border-radius: 5px;
+}
+
+#message {
+    color: #ffd477;
+    min-height: 24px;
+    font-weight: bold;
+}
+
+small {
+    color: #8eafa9;
+}
+
+#events {
+    max-height: 180px;
+    overflow: auto;
+    font-size: 13px;
+    white-space: pre-line;
+}
+
+label {
+    display: inline-block;
+    margin: 5px;
+}
+
+input {
+    max-width: 200px;
+}
+
+[hidden] {
+    display: none !important;
+}
+</style>
+</head>
+
+<body>
+
+<header>
+    <h1>SONAR COMMAND</h1>
+    <small>Real-Time Submarine Command System</small>
+</header>
+
+<main>
+
+<section id="join" class="panel">
+
+    <h2>JOIN SUBMARINE CREW</h2>
+
+    <label>
+        Room Code
+        <input id="code" value="ALPHA1">
+    </label>
+
+    <label>
+        Team
+        <select id="team">
+            <option value="blue">Blue Team</option>
+            <option value="yellow">Yellow Team</option>
+        </select>
+    </label>
+
+    <label>
+        Station
+        <select id="role">
+            <option value="captain">Captain</option>
+            <option value="first">First Mate</option>
+            <option value="engineer">Engineer</option>
+        </select>
+    </label>
+
+    <br><br>
+
+    <button id="joinButton" class="primary" type="button">
+        JOIN GAME
+    </button>
+
+    <p id="connectionStatus">Connecting to server...</p>
+
+</section>
+
+<section id="game" hidden>
+
+    <div id="status" class="panel"></div>
+
+    <div id="message"></div>
+
+    <div id="station"></div>
+
+    <div class="panel">
+        <h3>RADIO ACTION LOG</h3>
+        <div id="events"></div>
+    </div>
+
+</section>
+
+</main>
+
+<script src="/socket.io/socket.io.js"></script>
+
+<script>
+
+let socket;
+let state = null;
+
+const $ = id => document.getElementById(id);
+
+function message(text) {
+    $("message").textContent = text;
+    console.log(text);
+}
+
+function connectionStatus(text) {
+    $("connectionStatus").textContent = text;
+}
+
+function initialize() {
+
+    if (typeof io === "undefined") {
+        connectionStatus("ERROR: Socket.IO library failed to load.");
+        return;
+    }
+
+    socket = io({
+        reconnection: true,
+        reconnectionAttempts: 10,
+        timeout: 10000
+    });
+
+    socket.on("connect", () => {
+        connectionStatus("CONNECTED TO GAME SERVER");
+    });
+
+    socket.on("disconnect", () => {
+        connectionStatus("DISCONNECTED FROM SERVER");
+        message("Connection lost. Attempting to reconnect.");
+    });
+
+    socket.on("connect_error", error => {
+        connectionStatus("CONNECTION ERROR: " + error.message);
+    });
+
+    socket.on("state", newState => {
+        state = newState;
+
+        try {
+            render();
+        } catch (error) {
+            console.error("Render error:", error);
+            message("Display error: " + error.message);
+        }
+    });
+
+    $("joinButton").addEventListener("click", joinGame);
+}
+
+function joinGame() {
+
+    const code = $("code").value.trim().toUpperCase();
+    const team = $("team").value;
+    const role = $("role").value;
+
+    if (!code) {
+        connectionStatus("Please enter a room code.");
+        return;
+    }
+
+    if (!socket || !socket.connected) {
+        connectionStatus("Not connected. Refresh the page and try again.");
+        return;
+    }
+
+    connectionStatus("Joining game...");
+
+    socket.timeout(10000).emit(
+        "join",
+        {code, team, role},
+        (error, response) => {
+
+            if (error) {
+                connectionStatus("Server did not respond.");
+                return;
+            }
+
+            if (!response) {
+                connectionStatus("No response received.");
+                return;
+            }
+
+            if (response.error) {
+                connectionStatus("ERROR: " + response.error);
+                return;
+            }
+
+            $("join").hidden = true;
+            $("game").hidden = false;
+
+            message("Successfully joined " + team + " team as " + role);
+
+            if (state) {
+                render();
+            }
+        }
+    );
+}
+
+function act(action, data = {}) {
+
+    if (!socket || !socket.connected) {
+        message("Not connected to server.");
+        return;
+    }
+
+    socket.timeout(10000).emit(
+        "action",
+        {action, data},
+        (error, response) => {
+
+            if (error) {
+                message("Server did not respond.");
+                return;
+            }
+
+            if (response && response.error) {
+                message(response.error);
+            }
+        }
+    );
+}
+
+function askCoordinate(action, title) {
+
+    const coordinate = prompt(title + "\nEnter coordinate (example: F7)");
+
+    if (coordinate === null) {
+        return;
+    }
+
+    const value = coordinate.trim().toUpperCase();
+
+    if (!/^[A-O](1[0-5]|[1-9])$/.test(value)) {
+        message("Invalid coordinate. Use A1 through O15.");
+        return;
+    }
+
+    act(action, {coord: value});
+}
+
+function createMap(s) {
+
+    let html = '<div id="map">';
+
+    const columns = "ABCDEFGHIJKLMNO";
+
+    for (let y = 0; y < 15; y++) {
+
+        for (let x = 0; x < 15; x++) {
+
+            const coordinate = columns[x] + (y + 1);
+
+            const island = s.islands.includes(coordinate);
+
+            const path = s.me.path.includes(coordinate);
+
+            const mine = s.me.mines.some(
+                m => m.coord === coordinate
+            );
+
+            const current =
+                s.me.pos &&
+                s.me.pos.x === x &&
+                s.me.pos.y === y;
+
+            let classes = "cell";
+
+            if (island) classes += " island";
+            if (path) classes += " path";
+            if (current) classes += " current";
+            if (mine) classes += " mine";
+
+            if (x === 4 || x === 9) {
+                classes += " sectorR";
+            }
+
+            if (y === 4 || y === 9) {
+                classes += " sectorB";
+            }
+
+            let display = "";
+
+            if (current) {
+                display = "●";
+            } else if (mine) {
+                display = "◆";
+            } else if (x % 5 === 0 || y % 5 === 0) {
+                display = coordinate;
+            }
+
+            html += `
+                <div class="${classes}" title="${coordinate}">
+                    ${display}
+                </div>
+            `;
+        }
+    }
+
+    html += "</div>";
+
+    return html;
+}
+
+function render() {
+
+    if (!state) return;
+
+    const s = state;
+    const m = s.me;
+
+    $("status").innerHTML = `
+        <h2>${s.team.toUpperCase()} TEAM</h2>
+        <strong>STATION: ${s.role.toUpperCase()}</strong>
+        <p>Submarine Damage: ${m.damage}/4</p>
+        <p>
+            ${
+                s.ended
+                ? "GAME OVER"
+                : s.started
+                ? "DIVE ACTIVE"
+                : "WAITING FOR BOTH CAPTAINS"
+            }
+        </p>
+        <p>
+            ${
+                m.pending
+                ? "CREW PROCESSING MOVEMENT"
+                : "READY"
+            }
+        </p>
+    `;
+
+    let html = "";
+
+    if (s.role === "captain") {
+
+        html += `
+            <div class="panel">
+                <h2>CAPTAIN NAVIGATION</h2>
+                <p>Alpha Map - Nine Sectors</p>
+                <small>
+                    Prototype map. Official Alpha island positions
+                    are not yet implemented.
+                </small>
+                ${createMap(s)}
+        `;
+
+        if (!m.pos) {
+
+            html += `
+                <p>
+                    <input id="start" placeholder="Starting coordinate">
+                    <button id="diveButton" class="primary">
+                        DIVE
+                    </button>
+                </p>
+            `;
+
+        } else {
+
+            html += `
+                <h3>NAVIGATION CONTROLS</h3>
+
+                <div class="row">
+                    <button class="moveButton" data-dir="N">NORTH</button>
+                    <button class="moveButton" data-dir="S">SOUTH</button>
+                    <button class="moveButton" data-dir="E">EAST</button>
+                    <button class="moveButton" data-dir="W">WEST</button>
+                </div>
+
+                <p>Current Position: ${m.path.at(-1)}</p>
+                <p>Movement History: ${m.path.join(" → ")}</p>
+            `;
+        }
+
+        html += "</div>";
+
+        html += `
+            <div class="panel">
+                <h2>WEAPONS CONTROL</h2>
+
+                <button id="torpedoButton" class="danger">
+                    FIRE TORPEDO
+                </button>
+
+                <button id="mineButton">
+                    DEPLOY MINE
+                </button>
+
+                <h3>SYSTEM CHARGES</h3>
+        `;
+
+        for (const [system, charge] of Object.entries(m.charges)) {
+
+            html += `
+                <p>
+                    ${system.toUpperCase()}:
+                    ${charge}/${m.max[system]}
+                </p>
+            `;
+        }
+
+        html += "<h3>DEPLOYED MINES</h3>";
+
+        if (m.mines.length === 0) {
+
+            html += "<p>No mines deployed.</p>";
+
+        } else {
+
+            m.mines.forEach(mine => {
+
+                html += `
+                    <button class="detonateButton"
+                            data-coordinate="${mine.coord}">
+                        DETONATE ${mine.coord}
+                    </button>
+                `;
+            });
+        }
+
+        html += "</div>";
+    }
+
+    if (s.role === "first") {
+
+        html += `
+            <div class="panel">
+                <h2>FIRST MATE</h2>
+                <h3>SYSTEM CHARGING</h3>
+                <p>
+                    ${
+                        m.pending && !m.firstDone
+                        ? "ASSIGN ONE SYSTEM CHARGE"
+                        : "WAITING FOR CAPTAIN"
+                    }
+                </p>
+        `;
+
+        for (const system of Object.keys(m.charges)) {
+
+            const disabled =
+                !m.pending ||
+                m.firstDone ||
+                m.charges[system] >= m.max[system];
+
+            html += `
+                <div class="stat">
+                    <strong>${system.toUpperCase()}</strong>
+                    ${m.charges[system]}/${m.max[system]}
+
+                    <button
+                        class="chargeButton"
+                        data-system="${system}"
+                        ${disabled ? "disabled" : ""}>
+                        +1 CHARGE
+                    </button>
+                </div>
+            `;
+        }
+
+        html += "</div>";
+    }
+
+    if (s.role === "engineer") {
+
+        html += `
+            <div class="panel">
+                <h2>ENGINEER STATION</h2>
+
+                <p>Record one breakdown for each movement.</p>
+
+                <p>
+                    Engineering repair rules are still
+                    under development.
+                </p>
+
+                <p>
+                    Recorded Breakdowns:
+                    ${m.engineering.join(", ")}
+                </p>
+
+                <input id="mark" placeholder="Breakdown label">
+
+                <button id="engineerButton"
+                    ${!m.pending || m.engDone ? "disabled" : ""}>
+                    MARK BREAKDOWN
+                </button>
+            </div>
+        `;
+    }
+
+    $("station").innerHTML = html;
+
+    $("events").textContent = s.events.join("\n");
+
+    attachStationButtons();
+}
+
+function attachStationButtons() {
+
+    const diveButton = $("diveButton");
+
+    if (diveButton) {
+        diveButton.addEventListener("click", () => {
+
+            const coordinate = $("start").value.trim().toUpperCase();
+
+            act("dive", {coord: coordinate});
+        });
+    }
+
+    document.querySelectorAll(".moveButton").forEach(button => {
+
+        const disabled =
+            !state.started ||
+            state.me.pending ||
+            state.ended;
+
+        button.disabled = disabled;
+
+        button.addEventListener("click", () => {
+
+            act("move", {
+                dir: button.dataset.dir
+            });
+        });
+    });
+
+    const torpedoButton = $("torpedoButton");
+
+    if (torpedoButton) {
+        torpedoButton.addEventListener("click", () => {
+
+            askCoordinate("torpedo", "TORPEDO TARGETING SYSTEM");
+        });
+    }
+
+    const mineButton = $("mineButton");
+
+    if (mineButton) {
+        mineButton.addEventListener("click", () => {
+
+            askCoordinate("mine", "MINE DEPLOYMENT SYSTEM");
+        });
+    }
+
+    document.querySelectorAll(".detonateButton").forEach(button => {
+
+        button.addEventListener("click", () => {
+      const coordinate = button.dataset.coordinate;
+
+            if (confirm("Detonate mine at " + coordinate + "?")) {
+
+                act("detonate", {coord: coordinate});
+            }
+        });
+    });
+
+    document.querySelectorAll(".chargeButton").forEach(button => {
+
+        button.addEventListener("click", () => {
+
+            act("charge", {
+                system: button.dataset.system
+            });
+        });
+    });
+
+    const engineerButton = $("engineerButton");
+
+    if (engineerButton) {
+
+        engineerButton.addEventListener("click", () => {
+
+            const mark = $("mark").value.trim();
+
+            if (!mark) {
+                message("Enter a breakdown label.");
+                return;
+            }
+
+            act("engineer", {mark});
+        });
+    }
+}
+
+initialize();
+
+</script>
+
+</body>
+</html>
