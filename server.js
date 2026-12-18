@@ -2,7 +2,10 @@ const express=require('express');
 const http=require('http');
 const {Server}=require('socket.io');
 const app=express(), server=http.createServer(app), io=new Server(server);
-app.use(express.static('public'));
+const path = require('path');
+app.use(express.static(path.join(__dirname, 'public')));
+app.get('/', (req, res) => {res.sendFile(path.join(__dirname, 'public', 'index.html'));
+});
 const rooms=new Map();
 const N=15;
 // PLACEHOLDER OBSTACLES ONLY. Replace with VERIFIED Alpha map island coordinates.
