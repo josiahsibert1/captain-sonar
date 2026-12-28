@@ -8,7 +8,7 @@ const slots=Object.fromEntries(Object.entries(layout).flatMap(([dir,arr])=>arr.m
 const circuits={yellow:['WC1','WC2','WC3','EC3'],orange:['NC1','NC2','NC3','EC1'],gray:['SC1','SC2','SC3','EC2']},limits={torpedo:3,mine:3,sonar:3,drone:4,silence:6};
 const opponent=t=>t==='blue'?'yellow':'blue';
 function sub(){return {pos:null,path:[],damage:0,damageEvent:0,damageKind:'',charges:{torpedo:0,mine:0,sonar:0,drone:0,silence:0},mines:[],marks:[],pending:false,heading:null,lastHeading:null,firstDone:false,engDone:false,surfacedUntil:0,lastSystem:false,privateInfo:'',sonarRequest:null}}
-function room(id){if(!rooms.has(id))rooms.set(id,{teams:{blue:sub(),yellow:sub()},seats:{},started:false,ended:false,winner:null,events:[],nextSonar:0,aiMode:null,aiCandidates:[],aiLastTick:0});return rooms.get(id)}
+function room(id){if(!rooms.has(id))rooms.set(id,{teams:{blue:sub(),yellow:sub()},seats:{},started:false,ended:false,winner:null,events:[],nextSonar:0,aiMode:null,aiCandidates:[],aiLastTick:0,aiFired:[],aiScanCount:0,aiLastSystem:null});return rooms.get(id)}
 function parse(c){const m=/^([A-O])(1[0-5]|[1-9])$/.exec(String(c||'').trim().toUpperCase());return m?{x:letters.indexOf(m[1]),y:Number(m[2])-1}:null}
 const coord=p=>letters[p.x]+(p.y+1),distance=(a,b)=>Math.abs(a.x-b.x)+Math.abs(a.y-b.y),blast=(a,b)=>{const d=Math.max(Math.abs(a.x-b.x),Math.abs(a.y-b.y));return d===0?2:d===1?1:0},sector=p=>Math.floor(p.y/5)*3+Math.floor(p.x/5)+1;
 function log(r,text){r.events.push(new Date().toLocaleTimeString()+' '+text);if(r.events.length>180)r.events.shift()}
@@ -42,19 +42,41 @@ function handle(r,t,role,a,d){const s=r.teams[t],e=r.teams[opponent(t)],now=Date
  if(a==='sonar'){if(e.sonarRequest||s.sonarRequest)throw Error('A sonar request is already pending');e.sonarRequest={id:++r.nextSonar,from:t};s.privateInfo='SONAR PENDING: awaiting enemy Captain response';log(r,t.toUpperCase()+' activated SONAR; awaiting '+opponent(t).toUpperCase()+' Captain response')}s.charges[a]=0;s.lastSystem=true;
 }
 function emit(id){const r=room(id);for(const [seat,entry] of Object.entries(r.seats)){const sock=io.sockets.sockets.get(entry.socketId);if(!sock)continue;const [team,role]=seat.split(':'),s=r.teams[team];sock.emit('state',{team,role,me:s,blocked:Object.fromEntries(Object.keys(limits).map(k=>[k,disabled(s,k)])),limits,started:r.started,ended:r.ended,winner:r.winner,events:r.events.slice(-30),islands:[...islands],layout,surfacedUntil:s.surfacedUntil,serverTime:Date.now(),mineChoices:role==='captain'?mineChoices(s):[],aiMode:r.aiMode})}}
-function aiStart(r){if(!r.aiMode||r.teams.yellow.pos)return;handle(r,'yellow','captain','dive',{coord:pick(allWater())});r.aiCandidates=allWater();log(r,'YELLOW COMPUTER OPPONENT READY')}
+function aiStart(r){if(!r.aiMode||r.teams.yellow.pos)return;handle(r,'yellow','captain','dive',{coord:pick(allWater())});r.aiCandidates=allWater();r.aiNextAt=Date.now()+2500;log(r,'YELLOW COMPUTER OPPONENT READY')}
 function aiValidMove(s,dir){const v=dirs[dir],p={x:s.pos.x+v[0],y:s.pos.y+v[1]};return p.x>=0&&p.x<15&&p.y>=0&&p.y<15&&!islands.has(coord(p))&&!s.path.includes(coord(p))&&!s.mines.some(m=>m.coord===coord(p))}
-function aiTarget(r){const s=r.teams.yellow,near=(r.aiCandidates.length?r.aiCandidates:allWater()).map(parse).filter(p=>distance(s.pos,p)>=1&&distance(s.pos,p)<=4);return near.length?coord(pick(near)):null}
-function aiTick(r){if(!r.aiMode||r.ended||!r.started)return;const s=r.teams.yellow;if(s.surfacedUntil>Date.now())return;
- if(s.sonarRequest){const p=s.pos,first='S'+sector(p),second='C'+pick([...letters].filter(c=>c!==letters[p.x]));handle(r,'yellow','captain','sonarReply',{first,second});return}
- if(s.pending){if(!s.firstDone){const possible=Object.keys(limits).filter(k=>s.charges[k]<limits[k]);if(possible.length){const prioritized=['torpedo','drone','sonar','mine','silence'].filter(k=>possible.includes(k));handle(r,'yellow','first','charge',{system:pick(prioritized)})}else s.firstDone=true}
- if(!s.engDone){const possible=layout[s.heading].map(x=>x[0]).filter(id=>!s.marks.includes(id));if(possible.length)handle(r,'yellow','engineer','engineer',{slot:pick(possible)});else s.engDone=true}ready(s);return}
- if(s.damage>=3||s.path.length>25){handle(r,'yellow','captain','surface',{});return}
- if(!s.lastSystem){const target=aiTarget(r);if(s.charges.torpedo===limits.torpedo&&!disabled(s,'torpedo')&&target){handle(r,'yellow','captain','torpedo',{coord:target});return}
- if(s.charges.drone===limits.drone&&!disabled(s,'drone')){const c=pick(r.aiCandidates.length?r.aiCandidates:allWater()),sec=sector(parse(c));handle(r,'yellow','captain','drone',{sector:sec});const yes=s.privateInfo.endsWith('YES'),filtered=r.aiCandidates.filter(x=>(sector(parse(x))===sec)===yes);if(filtered.length)r.aiCandidates=filtered;return}
- if(s.charges.sonar===limits.sonar&&!disabled(s,'sonar')&&!r.teams.blue.sonarRequest){handle(r,'yellow','captain','sonar',{});return}
- if(s.charges.mine===limits.mine&&!disabled(s,'mine')&&Math.random()<.45){const options=mineChoices(s);if(options.length){handle(r,'yellow','captain','mine',{coord:pick(options)});return}}}
- const options=Object.keys(dirs).filter(dir=>aiValidMove(s,dir));if(!options.length){handle(r,'yellow','captain','surface',{});return}handle(r,'yellow','captain','move',{dir:pick(options)})
+function aiDirCount(s,dir){return layout[dir].filter(([id])=>s.marks.includes(id)).length}
+function aiSlotScore(s,id){const slot=slots[id],group=slot.circuit?circuits[slot.circuit]:null,progress=group?group.filter(x=>s.marks.includes(x)).length:0;
+ // Prefer repair circuits, avoid radiation, and strongly avoid filling a direction.
+ return (group?20+progress*14:slot.type==='radiation'?-70:0)-aiDirCount(s,slot.dir)*18+(group&&progress===3?100:0)}
+function aiEngineerChoice(s){const candidates=layout[s.heading].map(x=>x[0]).filter(id=>!s.marks.includes(id));return candidates.sort((a,b)=>aiSlotScore(s,b)-aiSlotScore(s,a))[0]||null}
+function aiChargeChoice(s){const order=['torpedo','drone','sonar','mine','silence'];
+ // Focus one system until it is ready. A ready system is used by the Captain before more charging.
+ for(const k of order)if(s.charges[k]<limits[k]&&!disabled(s,k))return k;
+ return order.find(k=>s.charges[k]<limits[k])||null}
+function aiTarget(r){const s=r.teams.yellow,candidates=r.aiCandidates.length?r.aiCandidates:allWater();const targets=candidates.map(parse).filter(p=>distance(s.pos,p)>=2&&distance(s.pos,p)<=4&&Math.max(Math.abs(s.pos.x-p.x),Math.abs(s.pos.y-p.y))>=2);
+ if(!targets.length)return null;const recent=new Set(r.aiFired.slice(-8));const fresh=targets.filter(p=>!recent.has(coord(p)));return coord(pick(fresh.length?fresh:targets))}
+function aiBestDroneSector(r){const candidates=r.aiCandidates.length?r.aiCandidates:allWater(),counts=new Map();for(const c of candidates){const n=sector(parse(c));counts.set(n,(counts.get(n)||0)+1)}const sorted=[...counts.entries()].sort((a,b)=>b[1]-a[1]);return sorted[0]?.[0]||5}
+function aiMoveDirection(s){const choices=Object.keys(dirs).filter(dir=>aiValidMove(s,dir)&&aiDirCount(s,dir)<=4);if(!choices.length)return null;
+ const scored=choices.map(dir=>{const ids=layout[dir].map(x=>x[0]).filter(id=>!s.marks.includes(id));const best=ids.length?Math.max(...ids.map(id=>aiSlotScore(s,id))):-1000;return {dir,score:best-aiDirCount(s,dir)*20+Math.random()*8}}).sort((a,b)=>b.score-a.score);return scored[0].dir}
+function aiAct(r,role,a,data){handle(r,'yellow',role,a,data);r.aiNextAt=Date.now()+(role==='captain'&&a==='move'?8500+Math.floor(Math.random()*3500):role==='captain'?1800:1000)}
+function aiTick(r){if(!r.aiMode||r.ended||!r.started||Date.now()<(r.aiNextAt||0))return;const s=r.teams.yellow;if(s.surfacedUntil>Date.now())return;
+ if(s.sonarRequest){const p=s.pos,first='S'+sector(p),second='C'+pick([...letters].filter(c=>c!==letters[p.x]));aiAct(r,'captain','sonarReply',{first,second});return}
+ if(s.pending){if(!s.firstDone){const charge=aiChargeChoice(s);if(charge){aiAct(r,'first','charge',{system:charge});return}s.firstDone=true}
+ if(!s.engDone){const id=aiEngineerChoice(s);if(id){aiAct(r,'engineer','engineer',{slot:id});return}s.engDone=true;ready(s)}return}
+ // Surface when breakdown risk is high, rather than risking a directional overload.
+ if(s.damage>=3||s.path.length>=22||Object.keys(layout).some(d=>aiDirCount(s,d)>=5)){aiAct(r,'captain','surface',{});return}
+ if(!s.lastSystem){
+  // Use detection tools and weapons before moving. Never shoot within self-blast radius.
+  const target=aiTarget(r),knowledge=r.aiCandidates.length;
+  if(s.charges.torpedo===limits.torpedo&&!disabled(s,'torpedo')&&target&&(knowledge<=28||r.aiScanCount>=2)){
+   aiAct(r,'captain','torpedo',{coord:target});r.aiFired.push(target);if(r.aiFired.length>20)r.aiFired.shift();return}
+  if(s.charges.drone===limits.drone&&!disabled(s,'drone')){const sec=aiBestDroneSector(r);aiAct(r,'captain','drone',{sector:sec});r.aiScanCount++;const yes=s.privateInfo.endsWith('YES'),filtered=r.aiCandidates.filter(c=>(sector(parse(c))===sec)===yes);if(filtered.length)r.aiCandidates=filtered;return}
+  if(s.charges.sonar===limits.sonar&&!disabled(s,'sonar')&&!r.teams.blue.sonarRequest){aiAct(r,'captain','sonar',{});r.aiScanCount++;return}
+  if(s.charges.torpedo===limits.torpedo&&!disabled(s,'torpedo')&&target){aiAct(r,'captain','torpedo',{coord:target});r.aiFired.push(target);return}
+  if(s.charges.mine===limits.mine&&!disabled(s,'mine')&&Math.random()<.45){const options=mineChoices(s);if(options.length){aiAct(r,'captain','mine',{coord:pick(options)});return}}
+ }
+ const dir=aiMoveDirection(s);if(!dir){aiAct(r,'captain','surface',{});return}
+ aiAct(r,'captain','move',{dir})
 }
 io.on('connection',sock=>{
  sock.on('join',(d,cb)=>{const code=String(d?.code||'').trim().toUpperCase().replace(/[^A-Z0-9-]/g,'').slice(0,20),team=d?.team,role=d?.role;
@@ -70,5 +92,5 @@ io.on('connection',sock=>{
  sock.on('disconnect',()=>{const {code,team,role}=sock.data||{};if(code){const entry=room(code).seats[team+':'+role];if(entry?.socketId===sock.id)entry.socketId=null}});
 });
 setInterval(()=>{for(const [id,r] of rooms){let changed=false;for(const s of Object.values(r.teams))if(s.surfacedUntil&&s.surfacedUntil<=Date.now()){s.surfacedUntil=0;changed=true}if(changed){log(r,'Surfacing countdown complete');emit(id)}}},1000);
-setInterval(()=>{for(const [id,r] of rooms){if(!r.aiMode||r.ended)continue;const before=JSON.stringify(r.teams.yellow),logs=r.events.length;try{aiTick(r)}catch(e){console.error('Yellow AI:',e.message)}if(before!==JSON.stringify(r.teams.yellow)||logs!==r.events.length)emit(id)}},4200);
-server.listen(process.env.PORT||3000,'0.0.0.0',()=>console.log('Sonar Command AI ready'));
+setInterval(()=>{for(const [id,r] of rooms){if(!r.aiMode||r.ended)continue;const before=JSON.stringify(r.teams.yellow),logs=r.events.length;try{aiTick(r)}catch(e){console.error('Yellow AI:',e.message);r.aiNextAt=Date.now()+3000}if(before!==JSON.stringify(r.teams.yellow)||logs!==r.events.length)emit(id)}},1000);
+server.listen(process.env.PORT||3000,'0.0.0.0',()=>console.log('Sonar Command smarter AI ready'));
